@@ -12,7 +12,7 @@ You can insert the contents of a [register](./registers.md) using `Ctrl-r` follo
 
 ### File explorer
 
-`Space-e` opens an interactive file explorer for browsing and opening files, rooted at the workspace; `Space-.` opens one rooted at the current buffer's directory. Unlike the file picker, the explorer does not ignore most files by default; its ignore behaviour is configured separately in the [`[editor.file-explorer]`](./editor.md#editorfile-explorer-section) section.
+`Space-E` opens an interactive file explorer for browsing and opening files, rooted at the workspace; `Space-.` opens one rooted at the current buffer's directory. Unlike the file picker, the explorer does not ignore most files by default; its ignore behaviour is configured separately in the [`[editor.file-explorer]`](./editor.md#editorfile-explorer-section) section.
 
 ## Directory sidebar
 
@@ -22,6 +22,6 @@ Click a row to open a file. Scroll over the sidebar or editor to move
 each pane independently. Click the sidebar search field to open the
 full picker with previews and press Enter to return to editing.
 
-In normal mode, press `Space E` to hide or show the sidebar. If you started
+In normal mode, press `Space e` to hide or show the sidebar. If you started
 without a directory, this opens the list for the current working directory.
 The sidebar hides automatically below 60 columns or 7 rows.
