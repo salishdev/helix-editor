@@ -36,6 +36,9 @@ use std::{mem::take, num::NonZeroUsize, ops, path::PathBuf, rc::Rc};
 use tui::{buffer::Buffer as Surface, text::Span};
 
 pub struct EditorView {
+    sidebar: Option<Box<super::FilePicker>>,
+    sidebar_width: u16,
+    sidebar_visible: bool,
     pub keymaps: Keymaps,
     on_next_key: Option<(OnKeyCallback, OnKeyCallbackKind)>,
     pseudo_pending: Vec<KeyEvent>,
@@ -60,6 +63,9 @@ pub enum InsertEvent {
 impl EditorView {
     pub fn new(keymaps: Keymaps) -> Self {
         Self {
+            sidebar: None,
+            sidebar_width: 0,
+            sidebar_visible: false,
             keymaps,
             on_next_key: None,
             pseudo_pending: Vec::new(),
@@ -67,6 +73,23 @@ impl EditorView {
             completion: None,
             spinners: ProgressSpinners::default(),
             terminal_focused: true,
+        }
+    }
+
+    pub(super) fn dock(&mut self, mut picker: super::FilePicker) {
+        picker.prepare_sidebar();
+        self.sidebar = Some(Box::new(picker));
+        self.sidebar_visible = true;
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, editor: &Editor) {
+        if self.sidebar.is_none() {
+            self.dock(super::file_picker(
+                editor,
+                helix_stdx::env::current_working_dir(),
+            ));
+        } else {
+            self.sidebar_visible = !self.sidebar_visible;
         }
     }
 
@@ -1458,6 +1481,25 @@ impl Component for EditorView {
         event: &Event,
         context: &mut crate::compositor::Context,
     ) -> EventResult {
+        if let Event::Mouse(mouse) = event {
+            if self.sidebar_visible && mouse.column < self.sidebar_width {
+                if mouse.row == 1 && mouse.kind == MouseEventKind::Down(MouseButton::Left) {
+                    if let Some(mut picker) = self.sidebar.take() {
+                        self.sidebar_visible = false;
+                        picker.resume_search();
+                        return EventResult::Consumed(Some(Box::new(move |compositor, _| {
+                            compositor.push(Box::new(super::overlay::overlaid(*picker)));
+                        })));
+                    }
+                }
+                if let Some(picker) = &mut self.sidebar {
+                    if picker.mouse_select(mouse, context.editor) {
+                        picker.open_selected(context);
+                    }
+                }
+                return EventResult::Consumed(None);
+            }
+        }
         let mut cx = commands::Context {
             editor: context.editor,
             count: None,
@@ -1626,6 +1668,18 @@ impl Component for EditorView {
         surface.set_style(area, cx.editor.theme.get("ui.background"));
         let config = cx.editor.config();
 
+        self.sidebar_width = 0;
+        if self.sidebar_visible && area.width >= 60 && area.height >= 7 {
+            if let Some(picker) = &mut self.sidebar {
+                self.sidebar_width = (area.width / 3).min(50);
+                picker.render(
+                    area.with_width(self.sidebar_width).clip_bottom(1),
+                    surface,
+                    cx,
+                );
+            }
+        }
+        let area = area.clip_left(self.sidebar_width);
         // check if bufferline should be rendered
         use helix_view::editor::BufferLine;
         let use_bufferline = match config.bufferline {

@@ -13,3 +13,15 @@ You can insert the contents of a [register](./registers.md) using `Ctrl-r` follo
 ### File explorer
 
 `Space-e` opens an interactive file explorer for browsing and opening files, rooted at the workspace; `Space-.` opens one rooted at the current buffer's directory. Unlike the file picker, the explorer does not ignore most files by default; its ignore behaviour is configured separately in the [`[editor.file-explorer]`](./editor.md#editorfile-explorer-section) section.
+
+## Directory sidebar
+
+Start Helix with a directory, for example `hx .`. With mouse support enabled,
+scroll over the file list or the preview to move that pane independently.
+Click a file or press Enter to edit it with the filtered list on the left.
+Click another row to switch files, or click the sidebar search field to
+return to the full picker.
+
+In normal mode, press `Space E` to hide or show the sidebar. If you started
+without a directory, this opens the list for the current working directory.
+The sidebar hides automatically below 60 columns or 7 rows.

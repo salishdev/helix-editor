@@ -241,6 +241,60 @@ impl<T, D> Column<T, D> {
 type DynQueryCallback<T, D> =
     fn(&str, &mut Editor, Arc<D>, &Injector<T, D>) -> BoxFuture<'static, anyhow::Result<()>>;
 
+#[derive(Default)]
+struct PickerViewport {
+    list_area: Rect,
+    list_offset: u32,
+    preview_area: Option<Rect>,
+    preview_anchor: usize,
+    pending_scroll: isize,
+    preview_cursor: u32,
+}
+
+impl PickerViewport {
+    // Return true only for a click on a populated result row.
+    fn select(
+        &mut self,
+        mouse: &helix_view::input::MouseEvent,
+        count: u32,
+        cursor: &mut u32,
+        lines: usize,
+    ) -> bool {
+        use helix_view::input::{MouseButton, MouseEventKind::*};
+        let inside = |r: Rect| {
+            (r.left()..r.right()).contains(&mouse.column)
+                && (r.top()..r.bottom()).contains(&mouse.row)
+        };
+
+        if inside(self.list_area) && mouse.kind == Down(MouseButton::Left) {
+            let index = self.list_offset + u32::from(mouse.row - self.list_area.y);
+            if index < count {
+                *cursor = index;
+                return true;
+            }
+        }
+        let lines = lines.min(isize::MAX as usize) as isize;
+        let delta = match mouse.kind {
+            ScrollDown => lines,
+            ScrollUp => -lines,
+            _ => return false,
+        };
+        if self.preview_area.is_some_and(inside) {
+            self.pending_scroll = self.pending_scroll.saturating_add(delta);
+        } else if inside(self.list_area) {
+            let last = count.saturating_sub(self.list_area.height.into());
+            self.list_offset = (self.list_offset as usize)
+                .saturating_add_signed(delta)
+                .min(last as usize) as u32;
+            *cursor = (*cursor).clamp(
+                self.list_offset,
+                self.list_offset + u32::from(self.list_area.height) - 1,
+            );
+        }
+        false
+    }
+}
+
 pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     columns: Arc<[Column<T, D>]>,
     primary_column: usize,
@@ -256,6 +310,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     query: PickerQuery,
 
     /// Whether to show the preview panel (default true)
+    pub(crate) dock_on_open: bool,
+    viewport: PickerViewport,
     show_preview: bool,
     /// Constraints for tabular formatting
     widths: Vec<Constraint>,
@@ -387,6 +443,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             prompt,
             query,
             truncate_start: true,
+            dock_on_open: false,
+            viewport: PickerViewport::default(),
             show_preview: true,
             callback_fn: Box::new(callback_fn),
             default_action: Action::Replace,
@@ -523,6 +581,36 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         }
     }
 
+    pub(super) fn resume_search(&mut self) {
+        self.show_preview = true;
+        self.viewport.preview_anchor = 0;
+    }
+
+    pub(super) fn prepare_sidebar(&mut self) {
+        self.dock_on_open = true;
+        self.show_preview = false;
+        self.preview_cache.clear();
+    }
+
+    pub(super) fn open_selected(&self, ctx: &mut Context) {
+        if let Some(option) = self.selection() {
+            (self.callback_fn)(ctx, option, self.default_action);
+        }
+    }
+
+    pub(super) fn mouse_select(
+        &mut self,
+        mouse: &helix_view::input::MouseEvent,
+        editor: &Editor,
+    ) -> bool {
+        self.viewport.select(
+            mouse,
+            self.matcher.snapshot().matched_item_count(),
+            &mut self.cursor,
+            editor.config().scroll_lines.unsigned_abs(),
+        )
+    }
+
     pub fn toggle_preview(&mut self) {
         self.show_preview = !self.show_preview;
     }
@@ -541,6 +629,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         if self.query == old_query {
             return;
         }
+        self.viewport.preview_anchor = 0;
         // If the query has meaningfully changed, reset the cursor to the top of the results.
         self.cursor = 0;
         // Have nucleo reparse each changed column.
@@ -748,7 +837,19 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         // subtract area of prompt from top
         let inner = inner.clip_top(2);
         let rows = inner.height.saturating_sub(self.header_height()) as u32;
-        let offset = self.cursor - (self.cursor % std::cmp::max(1, rows));
+        self.viewport.list_area = inner.clip_top(self.header_height());
+        let offset = if self.dock_on_open {
+            self.viewport
+                .list_offset
+                .clamp(
+                    self.cursor.saturating_sub(rows.saturating_sub(1)),
+                    self.cursor,
+                )
+                .min(snapshot.matched_item_count().saturating_sub(rows))
+        } else {
+            self.cursor - self.cursor % rows.max(1)
+        };
+        self.viewport.list_offset = offset;
         let cursor = self.cursor.saturating_sub(offset);
         let end = offset
             .saturating_add(rows)
@@ -899,6 +1000,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let inner = inner.inner(margin);
         BLOCK.render(area, surface);
 
+        let anchor = self.viewport.preview_anchor;
+        let scroll = std::mem::take(&mut self.viewport.pending_scroll);
         if let Some((preview, range)) = self.get_preview(cx.editor) {
             let doc = match preview.document() {
                 Some(doc)
@@ -934,6 +1037,18 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             };
 
             let mut offset = ViewPosition::default();
+            if (scroll != 0 || anchor != 0) && inner.width > 0 {
+                // Use the same visual rows as the renderer, including soft wraps.
+                let text = doc.text().slice(..);
+                let format = doc.text_format(inner.width, None);
+                let annotations = TextAnnotations::default();
+                let row = |start, delta| {
+                    char_idx_at_visual_offset(text, start, delta, 0, &format, &annotations).0
+                };
+                let last_page = row(text.len_chars(), -(inner.height.saturating_sub(1) as isize));
+                offset.anchor = row(anchor.min(text.len_chars()), scroll).min(last_page);
+            }
+            let preview_anchor = offset.anchor;
             if let Some((start_line, end_line)) = range {
                 let height = end_line - start_line;
                 let text = doc.text().slice(..);
@@ -1022,6 +1137,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 &cx.editor.theme,
                 decorations,
             );
+            self.viewport.preview_anchor = preview_anchor;
         }
     }
 }
@@ -1055,25 +1171,51 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Picker<I, D> {
     }
 }
 
+fn dock_picker() -> EventResult {
+    EventResult::Consumed(Some(Box::new(|compositor, _| {
+        let Some(layer) = compositor.pop() else {
+            return;
+        };
+        let overlay = layer
+            .as_boxed_any()
+            .downcast::<ui::overlay::Overlay<ui::FilePicker>>()
+            .expect("directory picker overlay");
+        compositor
+            .find::<EditorView>()
+            .unwrap()
+            .dock(overlay.content);
+    })))
+}
+
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
     fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut Context) {
         let (picker_area, preview_area) = self.layout(area);
         self.render_picker(picker_area, surface, cx);
+        self.viewport.preview_area = preview_area;
+        if self.viewport.preview_cursor != self.cursor {
+            self.viewport.preview_cursor = self.cursor;
+            self.viewport.preview_anchor = 0;
+            self.viewport.pending_scroll = 0;
+        }
         if let Some(preview_area) = preview_area {
             self.render_preview(preview_area, surface, cx);
         }
     }
 
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
-        // TODO: keybinds for scrolling preview
-
         let key_event = match event {
             Event::Key(event) => *event,
             Event::Paste(..) => return self.prompt_handle_event(event, ctx),
             Event::Resize(..) => return EventResult::Consumed(None),
             // Picker is a modal and should consume mouse events so clicks don't fall
             // through to the editor underneath
-            Event::Mouse(_) => return EventResult::Consumed(None),
+            Event::Mouse(mouse) => {
+                if self.dock_on_open && self.mouse_select(mouse, ctx.editor) {
+                    self.open_selected(ctx);
+                    return dock_picker();
+                }
+                return EventResult::Consumed(None);
+            }
             _ => return EventResult::Ignored(None),
         };
 
@@ -1157,6 +1299,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
                             ctx.editor.set_error(err.to_string());
                         }
                     }
+                    if self.dock_on_open && self.selection().is_some() {
+                        return dock_picker();
+                    }
                     return close_fn(self);
                 }
             }
@@ -1211,3 +1356,45 @@ impl<T: 'static + Send + Sync, D> Drop for Picker<T, D> {
 }
 
 type PickerCallback<T> = Box<dyn Fn(&mut Context, &T, Action)>;
+
+#[cfg(test)]
+mod viewport_tests {
+    use super::*;
+    use helix_view::input::{MouseButton, MouseEvent, MouseEventKind::*};
+
+    #[test]
+    fn scroll_and_click_use_rendered_pane_coordinates() {
+        let mut viewport = PickerViewport {
+            list_area: Rect::new(5, 6, 30, 8),
+            preview_area: Some(Rect::new(36, 3, 30, 12)),
+            ..Default::default()
+        };
+        let mut cursor = 0;
+        let mouse = |kind, column, row| MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: helix_view::keyboard::KeyModifiers::empty(),
+        };
+        let click = Down(MouseButton::Left);
+        for _ in 0..2 {
+            assert!(!viewport.select(&mouse(ScrollDown, 36, 6), 20, &mut cursor, 3));
+        }
+        assert_eq!(
+            (viewport.pending_scroll, viewport.list_offset, cursor),
+            (6, 0, 0)
+        );
+        viewport.select(&mouse(ScrollUp, 40, 6), 20, &mut cursor, 3);
+        viewport.select(&mouse(ScrollDown, 5, 6), 20, &mut cursor, 3);
+        assert_eq!(
+            (viewport.pending_scroll, viewport.list_offset, cursor),
+            (3, 3, 3)
+        );
+        assert!(viewport.select(&mouse(click, 5, 8), 20, &mut cursor, 3));
+        assert_eq!(cursor, 5);
+        for (x, y) in [(4, 6), (5, 5), (5, 14), (36, 6), (5, 9)] {
+            assert!(!viewport.select(&mouse(click, x, y), 6, &mut cursor, 3));
+        }
+        assert_eq!(cursor, 5);
+    }
+}
