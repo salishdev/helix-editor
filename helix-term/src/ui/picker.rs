@@ -310,7 +310,7 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     query: PickerQuery,
 
     /// Whether to show the preview panel (default true)
-    pub(crate) dock_on_open: bool,
+    dock_on_open: bool,
     viewport: PickerViewport,
     show_preview: bool,
     /// Constraints for tabular formatting

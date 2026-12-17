@@ -76,7 +76,7 @@ impl EditorView {
         }
     }
 
-    pub(super) fn dock(&mut self, mut picker: super::FilePicker) {
+    pub(crate) fn dock(&mut self, mut picker: super::FilePicker) {
         picker.prepare_sidebar();
         self.sidebar = Some(Box::new(picker));
         self.sidebar_visible = true;

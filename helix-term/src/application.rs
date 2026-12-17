@@ -29,7 +29,7 @@ use crate::{
     handlers,
     job::Jobs,
     keymap::Keymaps,
-    ui::{self, overlay::overlaid},
+    ui,
 };
 
 use log::{debug, error, info, warn};
@@ -139,8 +139,7 @@ impl Application {
         let keys = Box::new(Map::new(Arc::clone(&config), |config: &Config| {
             &config.keys
         }));
-        let editor_view = Box::new(ui::EditorView::new(Keymaps::new(keys)));
-        compositor.push(editor_view);
+        let mut editor_view = Box::new(ui::EditorView::new(Keymaps::new(keys)));
 
         let jobs = Jobs::new();
 
@@ -152,11 +151,9 @@ impl Application {
         } else if !args.files.is_empty() {
             let mut files_it = args.files.into_iter().peekable();
 
-            // If the first file is a directory, skip it and open a picker
+            // Use a leading directory as the sidebar root.
             if let Some((first, _)) = files_it.next_if(|(p, _)| p.is_dir()) {
-                let mut picker = ui::file_picker(&editor, first);
-                picker.dock_on_open = true;
-                compositor.push(Box::new(overlaid(picker)));
+                editor_view.dock(ui::file_picker(&editor, first));
             }
 
             // If there are any more files specified, open them
@@ -235,6 +232,8 @@ impl Application {
                 .new_file_from_stdin(Action::VerticalSplit)
                 .unwrap_or_else(|_| editor.new_file(Action::VerticalSplit));
         }
+
+        compositor.push(editor_view);
 
         #[cfg(windows)]
         let signals = futures_util::stream::empty();

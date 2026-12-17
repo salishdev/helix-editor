@@ -16,11 +16,11 @@ You can insert the contents of a [register](./registers.md) using `Ctrl-r` follo
 
 ## Directory sidebar
 
-Start Helix with a directory, for example `hx .`. With mouse support enabled,
-scroll over the file list or the preview to move that pane independently.
-Click a file or press Enter to edit it with the filtered list on the left.
-Click another row to switch files, or click the sidebar search field to
-return to the full picker.
+Run `hx .` to open the directory sidebar beside an empty buffer, or
+`hx . README.md` to start editing a file with the sidebar visible.
+Click a row to open a file. Scroll over the sidebar or editor to move
+each pane independently. Click the sidebar search field to open the
+full picker with previews and press Enter to return to editing.
 
 In normal mode, press `Space E` to hide or show the sidebar. If you started
 without a directory, this opens the list for the current working directory.
